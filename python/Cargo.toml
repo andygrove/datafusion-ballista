@@ -41,7 +41,7 @@ ballista-executor = { version = "=55.0.0", default-features = false }
 ballista-scheduler = { version = "=55.0.0", default-features = false }
 
 datafusion = { version = "=55.2.0", features = ["avro"] }
-datafusion-proto = { version = "=55.2.0" }
+datafusion-proto = { version = "=55.3.0" }
 # datafusion-python 55.0.0 is not on crates.io yet, so build against its release
 # candidate tag. Switch to `version = "=55.0.0"` once it is published, because
 # the Python release check only accepts crates.io dependencies.
