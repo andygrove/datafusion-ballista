@@ -368,6 +368,31 @@ fn memory_pool_policy(
     ))
 }
 
+/// Builds a memory-pool policy in which every task of the executor shares one
+/// [`FairSpillPool`] of `total_bytes`, instead of each getting a fixed
+/// `total_bytes / vcores` slice per vcore it uses.
+///
+/// A fixed slice leaves the memory of idle vcores unused: with more vcores than
+/// cores, a stage of few partitions runs on a fraction of them and each
+/// partition could have had far more. A shared fair pool divides the memory
+/// among the spilling operators that are running, so a partition gets more when
+/// fewer run beside it. The cost is that tasks no longer have a hard cap each,
+/// so operators that cannot spill (a hash join's build side) can fail a
+/// neighbouring task's reservation under pressure.
+fn shared_memory_pool_policy(total_bytes: u64) -> MemoryPoolPolicy {
+    let pool: Arc<dyn MemoryPool> = Arc::new(TrackConsumersPool::new(
+        FairSpillPool::new(total_bytes as usize),
+        TOP_MEMORY_CONSUMERS,
+    ));
+    Arc::new(
+        move |base: Arc<RuntimeEnv>, _config: &SessionConfig, _vcores_consumed: u32| {
+            RuntimeEnvBuilder::from_runtime_env(&base)
+                .with_memory_pool(Arc::clone(&pool))
+                .build_arc()
+        },
+    )
+}
+
 /// Wraps `producer` so every runtime it builds writes spill files under
 /// `spill_dir`, keeping the runtime's memory pool, caches and object stores.
 /// The runtime gets a new disk manager with DataFusion's default settings, so
@@ -485,6 +510,9 @@ pub struct ExecutorProcessConfig {
     /// per session runtime. When `None`, the space free on the work dir's
     /// filesystem at startup (at least DataFusion's 100 GB default) applies.
     pub max_temp_directory_size: Option<u64>,
+    /// Whether all tasks share one memory pool instead of each getting a fixed
+    /// share per vcore it uses.
+    pub shared_memory_pool: bool,
     /// Size in bytes of the Parquet file metadata cache of each session runtime.
     /// When `None`, DataFusion's default applies.
     pub file_metadata_cache_size: Option<u64>,
@@ -578,6 +606,7 @@ impl Default for ExecutorProcessConfig {
             memory_pool_fraction: DEFAULT_MEMORY_POOL_FRACTION,
             max_temp_directory_size: None,
             file_metadata_cache_size: None,
+            shared_memory_pool: false,
             session_runtime_cache_capacity: 16,
             override_execution_engine: None,
             override_function_registry: None,
@@ -739,7 +768,12 @@ async fn start_executor_process_inner(
                     bytesize::ByteSize::b(bytes),
                     bytesize::ByteSize::b(per_vcore),
                 );
-                memory_pool_policy(bytes, vcores)?
+                if opt.shared_memory_pool {
+                    info!("Executor memory pool: shared by all tasks");
+                    shared_memory_pool_policy(bytes)
+                } else {
+                    memory_pool_policy(bytes, vcores)?
+                }
             }
             ResolvedPool::Unbounded(reason) => {
                 if let Some(metrics) = &memory_metrics {

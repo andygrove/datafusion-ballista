@@ -238,6 +238,14 @@ pub struct Config {
         help = "Size of the Parquet metadata cache (e.g. \"2GB\"). Unset = DataFusion's default of 50MB."
     )]
     pub file_metadata_cache_size: Option<u64>,
+    /// Make all tasks share one memory pool, which is divided fairly among the
+    /// spilling operators that are running, instead of giving each task a fixed
+    /// `memory-pool-size / vcores` for every vcore it uses.
+    #[arg(
+        long,
+        help = "Share one memory pool among all tasks instead of a fixed share per vcore"
+    )]
+    pub shared_memory_pool: bool,
     /// Maximum number of (session, config fingerprint) entries whose shared
     /// runtime state (object-store clients, Parquet footer cache) is retained
     /// on the executor (LRU). A session that changes its extension config
@@ -300,6 +308,7 @@ impl TryFrom<Config> for ExecutorProcessConfig {
             memory_pool_fraction: opt.memory_pool_fraction,
             max_temp_directory_size: opt.max_temp_directory_size,
             file_metadata_cache_size: opt.file_metadata_cache_size,
+            shared_memory_pool: opt.shared_memory_pool,
             session_runtime_cache_capacity: opt.session_runtime_cache_capacity,
             override_execution_engine: None,
             override_function_registry: None,
