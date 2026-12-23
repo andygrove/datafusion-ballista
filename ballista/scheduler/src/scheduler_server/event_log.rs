@@ -159,7 +159,7 @@ fn job_end_event_inner(
     // Rendered as of `completed_at` rather than the wall clock, so the stored
     // record is a snapshot of the job at the moment it ended and replaying it
     // is deterministic.
-    let stages = graph_to_query_stages(graph, PlanFormat::Default, completed_at as u128);
+    let stages = graph_to_query_stages(graph, PlanFormat::Metrics, completed_at as u128);
     let dot = build_job_dot(graph).unwrap_or_default();
     let config = session_config_to_job_config(graph.session_config().as_ref());
 
