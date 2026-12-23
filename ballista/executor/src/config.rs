@@ -229,6 +229,15 @@ pub struct Config {
         help = "Max disk space for spill files per session runtime (e.g. \"1TB\"). Unset = the larger of the work dir's free space at startup and DataFusion's 100GB default."
     )]
     pub max_temp_directory_size: Option<u64>,
+    /// Size of the cache of Parquet file metadata (footers and page indexes)
+    /// that tasks of a session share on this executor. Accepts the same values
+    /// as `--memory-pool-size`.
+    #[arg(
+        long,
+        value_parser = parse_memory_pool_size,
+        help = "Size of the Parquet metadata cache (e.g. \"2GB\"). Unset = DataFusion's default of 50MB."
+    )]
+    pub file_metadata_cache_size: Option<u64>,
     /// Maximum number of (session, config fingerprint) entries whose shared
     /// runtime state (object-store clients, Parquet footer cache) is retained
     /// on the executor (LRU). A session that changes its extension config
@@ -290,6 +299,7 @@ impl TryFrom<Config> for ExecutorProcessConfig {
             memory_pool_size: opt.memory_pool_size,
             memory_pool_fraction: opt.memory_pool_fraction,
             max_temp_directory_size: opt.max_temp_directory_size,
+            file_metadata_cache_size: opt.file_metadata_cache_size,
             session_runtime_cache_capacity: opt.session_runtime_cache_capacity,
             override_execution_engine: None,
             override_function_registry: None,

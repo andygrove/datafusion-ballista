@@ -485,6 +485,9 @@ pub struct ExecutorProcessConfig {
     /// per session runtime. When `None`, the space free on the work dir's
     /// filesystem at startup (at least DataFusion's 100 GB default) applies.
     pub max_temp_directory_size: Option<u64>,
+    /// Size in bytes of the Parquet file metadata cache of each session runtime.
+    /// When `None`, DataFusion's default applies.
+    pub file_metadata_cache_size: Option<u64>,
     /// Maximum number of (session, config fingerprint) entries whose shared
     /// base runtime env is retained on the executor (LRU). Sharing reuses
     /// object-store clients and the Parquet footer cache across a session's
@@ -574,6 +577,7 @@ impl Default for ExecutorProcessConfig {
             memory_pool_size: None,
             memory_pool_fraction: DEFAULT_MEMORY_POOL_FRACTION,
             max_temp_directory_size: None,
+            file_metadata_cache_size: None,
             session_runtime_cache_capacity: 16,
             override_execution_engine: None,
             override_function_registry: None,
@@ -687,12 +691,15 @@ async fn start_executor_process_inner(
         .unwrap_or_else(|| Arc::new(default_config_producer));
 
     let wd = work_dir.clone();
+    let file_metadata_cache_size = opt.file_metadata_cache_size;
     let base_runtime_producer: RuntimeProducer =
         opt.override_runtime_producer.clone().unwrap_or_else(|| {
             Arc::new(move |_| {
-                let runtime_env = RuntimeEnvBuilder::new()
-                    .with_temp_file_path(wd.clone())
-                    .build()?;
+                let mut builder = RuntimeEnvBuilder::new().with_temp_file_path(wd.clone());
+                if let Some(limit) = file_metadata_cache_size {
+                    builder = builder.with_metadata_cache_limit(limit as usize);
+                }
+                let runtime_env = builder.build()?;
                 Ok(Arc::new(runtime_env))
             })
         });
