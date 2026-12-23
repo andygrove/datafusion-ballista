@@ -193,6 +193,12 @@ pub const BALLISTA_DYNAMIC_PARTITION_PRUNING: &str =
 pub const BALLISTA_BALANCE_SCAN_FILE_GROUPS: &str =
     "ballista.optimizer.balance_scan_file_groups";
 
+/// Configuration key for the factor by which a Parquet scan's file groups are
+/// split beyond the session's `target_partitions`. `1` (the default) leaves
+/// them as DataFusion built them.
+pub const BALLISTA_SCAN_PARTITION_MULTIPLIER: &str =
+    "ballista.optimizer.scan_partition_multiplier";
+
 /// Enable cross-stage hash-join runtime filters (AQE only).
 pub const BALLISTA_RUNTIME_FILTER_ENABLED: &str =
     "ballista.planner.runtime_filter.enabled";
@@ -526,6 +532,17 @@ static CONFIG_ENTRIES: LazyLock<HashMap<String, ConfigEntry>> = LazyLock::new(||
                          false to keep the file groups as DataFusion built them.".to_string(),
                          DataType::Boolean,
                          Some("true".to_string())),
+        ConfigEntry::new(BALLISTA_SCAN_PARTITION_MULTIPLIER.to_string(),
+                         "Splits each file scan into this many times as many partitions as the \
+                         session's target_partitions, by byte range, while joins, aggregations \
+                         and shuffles keep target_partitions. A scan on object storage spends \
+                         most of its time waiting on file opens and footer reads, so running more \
+                         scan partitions than cores overlaps the waits. Pair it with executors \
+                         that have that many more vcores and a ballista.scheduler.max_partitions_per_task \
+                         that keeps the other stages spread over every executor. 1 (default) \
+                         keeps the file groups as DataFusion built them.".to_string(),
+                         DataType::UInt64,
+                         Some(1.to_string())),
         ConfigEntry::new(BALLISTA_CLIENT_PULL.to_string(),
                          "Should client employ pull or push job tracking. In pull mode client will make a request to server in the loop, until job finishes. Pull mode is kept for legacy clients.".to_string(),
                          DataType::Boolean,
@@ -1171,6 +1188,12 @@ impl BallistaConfig {
     /// surviving files are spread evenly over the scan's file groups.
     pub fn balance_scan_file_groups_enabled(&self) -> bool {
         self.get_bool_setting(BALLISTA_BALANCE_SCAN_FILE_GROUPS)
+    }
+
+    /// The factor by which a Parquet scan's file groups are split beyond
+    /// `target_partitions`; `1` leaves them alone.
+    pub fn scan_partition_multiplier(&self) -> usize {
+        self.get_usize_setting(BALLISTA_SCAN_PARTITION_MULTIPLIER)
     }
 
     /// Whether distributed runtime filtering is enabled.

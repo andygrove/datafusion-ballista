@@ -40,7 +40,7 @@ use datafusion::common::pruning::PrunableStatistics;
 use datafusion::common::tree_node::{Transformed, TreeNode};
 use datafusion::datasource::listing::PartitionedFile;
 use datafusion::datasource::physical_plan::{
-    FileGroup, FileScanConfig, FileScanConfigBuilder,
+    FileGroup, FileGroupPartitioner, FileScanConfig, FileScanConfigBuilder,
 };
 use datafusion::datasource::source::DataSourceExec;
 use datafusion::physical_optimizer::PhysicalOptimizerRule;
@@ -81,14 +81,14 @@ impl PhysicalOptimizerRule for BalanceAndPruneFileGroups {
         plan: Arc<dyn ExecutionPlan>,
         config: &ConfigOptions,
     ) -> Result<Arc<dyn ExecutionPlan>> {
+        let ballista = config.extensions.get::<BallistaConfig>();
         // On unless a Ballista session turns it off.
-        let enabled = config
-            .extensions
-            .get::<BallistaConfig>()
-            .is_none_or(|c| c.balance_scan_file_groups_enabled());
-        if !enabled {
+        let balance = ballista.is_none_or(|c| c.balance_scan_file_groups_enabled());
+        let multiplier = ballista.map_or(1, |c| c.scan_partition_multiplier());
+        if !balance && multiplier <= 1 {
             return Ok(plan);
         }
+        let min_size = config.optimizer.repartition_file_min_size;
 
         plan.transform_up(|plan| {
             let Some(exec) = plan.downcast_ref::<DataSourceExec>() else {
@@ -97,7 +97,18 @@ impl PhysicalOptimizerRule for BalanceAndPruneFileGroups {
             let Some(config) = exec.data_source().downcast_ref::<FileScanConfig>() else {
                 return Ok(Transformed::no(plan));
             };
-            let Some(file_groups) = balance_file_groups(config) else {
+            let mut file_groups = if balance {
+                balance_file_groups(config)
+            } else {
+                None
+            };
+            if multiplier > 1
+                && let Some(split) =
+                    split_file_groups(config, file_groups.as_deref(), multiplier, min_size)
+            {
+                file_groups = Some(split);
+            }
+            let Some(file_groups) = file_groups else {
                 return Ok(Transformed::no(plan));
             };
             let config = FileScanConfigBuilder::from(config.clone())
@@ -115,6 +126,32 @@ impl PhysicalOptimizerRule for BalanceAndPruneFileGroups {
     fn schema_check(&self) -> bool {
         true
     }
+}
+
+/// Returns `groups` (or the scan's own groups) cut into `multiplier` times as
+/// many groups, by byte range, or `None` when the scan should keep them.
+///
+/// Scans whose groups carry meaning are left alone, as in
+/// [`balance_file_groups`]. DataFusion has already split the scan into
+/// `target_partitions` groups, so this asks for `multiplier` times that many.
+fn split_file_groups(
+    config: &FileScanConfig,
+    groups: Option<&[FileGroup]>,
+    multiplier: usize,
+    min_size: usize,
+) -> Option<Vec<FileGroup>> {
+    if config.file_groups.len() <= 1
+        || config.output_partitioning.is_some()
+        || config.preserve_order
+        || !config.output_ordering.is_empty()
+    {
+        return None;
+    }
+    let groups = groups.unwrap_or(&config.file_groups);
+    FileGroupPartitioner::new()
+        .with_target_partitions(config.file_groups.len().saturating_mul(multiplier))
+        .with_repartition_file_min_size(min_size)
+        .repartition_file_groups(groups)
 }
 
 /// Returns the rebalanced file groups for `config`, or `None` when the scan
@@ -181,7 +218,9 @@ fn balance_file_groups(config: &FileScanConfig) -> Option<Vec<FileGroup>> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ballista_core::config::BALLISTA_BALANCE_SCAN_FILE_GROUPS;
+    use ballista_core::config::{
+        BALLISTA_BALANCE_SCAN_FILE_GROUPS, BALLISTA_SCAN_PARTITION_MULTIPLIER,
+    };
     use ballista_core::extension::SessionConfigExt;
     use datafusion::arrow::datatypes::{DataType, Field, Schema, SchemaRef};
     use datafusion::common::stats::Precision;
@@ -446,5 +485,51 @@ mod tests {
         // Only 4 files survive, one per group.
         assert_eq!(scan_groups(&balanced), vec![1, 1, 1, 1]);
         Ok(())
+    }
+
+    fn optimize_with_multiplier(
+        builder: FileScanConfigBuilder,
+        multiplier: usize,
+    ) -> Arc<dyn ExecutionPlan> {
+        let plan = DataSourceExec::from_data_source(builder.build());
+        let config = SessionConfig::new_with_ballista()
+            .set_usize(BALLISTA_SCAN_PARTITION_MULTIPLIER, multiplier);
+        let mut options = config.options().as_ref().clone();
+        options.optimizer.repartition_file_min_size = 0;
+        BalanceAndPruneFileGroups::new()
+            .optimize(plan, &options)
+            .unwrap()
+    }
+
+    #[test]
+    fn scan_partition_multiplier_splits_the_groups() {
+        let plan =
+            optimize_with_multiplier(scan(clustered_groups(), None), 3);
+        assert_eq!(scan_config(&plan).file_groups.len(), 12);
+        // Every byte of every file is still read once.
+        let bytes: i64 = scan_config(&plan)
+            .file_groups
+            .iter()
+            .flat_map(|g| g.iter())
+            .map(|f| match &f.range {
+                Some(r) => r.end - r.start,
+                None => f.object_meta.size as i64,
+            })
+            .sum();
+        assert_eq!(bytes, 800);
+    }
+
+    #[test]
+    fn scan_partition_multiplier_of_one_changes_nothing() {
+        let plan =
+            optimize_with_multiplier(scan(clustered_groups(), None), 1);
+        assert_unchanged(&plan);
+    }
+
+    #[test]
+    fn scan_partition_multiplier_leaves_ordered_scans_alone() {
+        let builder = scan(clustered_groups(), None).with_preserve_order(true);
+        let plan = optimize_with_multiplier(builder, 3);
+        assert_unchanged(&plan);
     }
 }
